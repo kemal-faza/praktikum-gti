@@ -10,6 +10,10 @@ namespace
     bool gUsePerspective = true;
     int gWindowWidth = 960;
     int gWindowHeight = 640;
+    constexpr int kGridHalfSize = 20;
+    constexpr float kGridStep = 1.0f;
+    constexpr float kOrthoSize = 12.0f;
+    constexpr float kObjectMoveLimit = 19.0f;
 
     struct Vec3
     {
@@ -23,6 +27,8 @@ namespace
     float gCameraZ = 18.0f;
     float gCameraYaw = 0.0f;
     float gCameraPitch = 0.0f;
+    float gObjectPosX = 0.0f;
+    float gObjectPosZ = 0.0f;
     bool gIsDragging = false;
     int gLastMouseX = 0;
     int gLastMouseY = 0;
@@ -47,6 +53,12 @@ namespace
             return maxValue;
         }
         return value;
+    }
+
+    void ClampObjectPosition()
+    {
+        gObjectPosX = Clamp(gObjectPosX, -kObjectMoveLimit, kObjectMoveLimit);
+        gObjectPosZ = Clamp(gObjectPosZ, -kObjectMoveLimit, kObjectMoveLimit);
     }
 
     Vec3 GetCameraDirection()
@@ -113,8 +125,7 @@ namespace
         }
         else
         {
-            const float orthoSize = 12.0f;
-            glOrtho(-orthoSize * aspect, orthoSize * aspect, -orthoSize, orthoSize, -100.0, 100.0);
+            glOrtho(-kOrthoSize * aspect, kOrthoSize * aspect, -kOrthoSize, kOrthoSize, -100.0, 100.0);
         }
 
         glMatrixMode(GL_MODELVIEW);
@@ -139,7 +150,7 @@ namespace
     void DrawReferenceCube()
     {
         glPushMatrix();
-        glTranslatef(0.0f, 1.0f, 0.0f);
+        glTranslatef(gObjectPosX, 1.0f, gObjectPosZ);
         glColor3f(0.92f, 0.32f, 0.18f);
         glutSolidCube(2.0);
         glPopMatrix();
@@ -165,7 +176,7 @@ namespace
                       0.0, 0.0, -1.0);
         }
 
-        DrawGrid(20, 1.0f);
+        DrawGrid(kGridHalfSize, kGridStep);
         DrawReferenceCube();
 
         glutSwapBuffers();
@@ -193,7 +204,7 @@ namespace
         }
         else
         {
-            glutSetWindowTitle("GTI BTS - Orthographic (Tab to toggle)");
+            glutSetWindowTitle("GTI BTS - Orthographic Edit | Tab Toggle | WASD Move Object | Left Drag Move Object");
         }
     }
 
@@ -240,7 +251,7 @@ namespace
 
     void MouseLook(int x, int y)
     {
-        if (!gUsePerspective || !gIsDragging)
+        if (!gIsDragging)
         {
             return;
         }
@@ -251,26 +262,35 @@ namespace
         gLastMouseY = y;
 
         const float sensitivity = 0.17f;
-        if (deltaX != 0 || deltaY != 0)
+        if (deltaX == 0 && deltaY == 0)
+        {
+            return;
+        }
+
+        if (gUsePerspective)
         {
             gCameraYaw -= deltaX * sensitivity;
             gCameraPitch += deltaY * sensitivity;
             gCameraPitch = Clamp(gCameraPitch, -85.0f, 85.0f);
-            glutPostRedisplay();
         }
+        else
+        {
+            const float aspect = (gWindowHeight == 0) ? 1.0f : static_cast<float>(gWindowWidth) / static_cast<float>(gWindowHeight);
+            const float worldPerPixelX = (2.0f * kOrthoSize * aspect) / static_cast<float>(gWindowWidth);
+            const float worldPerPixelZ = (2.0f * kOrthoSize) / static_cast<float>(gWindowHeight);
+
+            gObjectPosX += deltaX * worldPerPixelX;
+            gObjectPosZ += deltaY * worldPerPixelZ;
+            ClampObjectPosition();
+        }
+
+        glutPostRedisplay();
     }
 
     void MouseButton(int button, int state, int x, int y)
     {
         if (button != GLUT_LEFT_BUTTON)
         {
-            return;
-        }
-
-        if (!gUsePerspective)
-        {
-            gIsDragging = false;
-            glutSetCursor(GLUT_CURSOR_LEFT_ARROW);
             return;
         }
 
@@ -334,6 +354,35 @@ namespace
             {
                 gCameraY += moveSpeed;
                 changed = true;
+            }
+        }
+        else
+        {
+            const float editMoveSpeed = 0.18f;
+            if (gKeyDown[static_cast<unsigned char>('w')])
+            {
+                gObjectPosZ -= editMoveSpeed;
+                changed = true;
+            }
+            if (gKeyDown[static_cast<unsigned char>('s')])
+            {
+                gObjectPosZ += editMoveSpeed;
+                changed = true;
+            }
+            if (gKeyDown[static_cast<unsigned char>('a')])
+            {
+                gObjectPosX -= editMoveSpeed;
+                changed = true;
+            }
+            if (gKeyDown[static_cast<unsigned char>('d')])
+            {
+                gObjectPosX += editMoveSpeed;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                ClampObjectPosition();
             }
         }
 
