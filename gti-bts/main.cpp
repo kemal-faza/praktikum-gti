@@ -3,17 +3,38 @@
 #include <GL/glut.h>
 #include <cmath>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 namespace
 {
-    bool gUsePerspective = true;
-    int gWindowWidth = 960;
-    int gWindowHeight = 640;
-    constexpr int kGridHalfSize = 20;
-    constexpr float kGridStep = 1.0f;
-    constexpr float kOrthoSize = 12.0f;
-    constexpr float kObjectMoveLimit = 19.0f;
+    enum class AppMode
+    {
+        EDIT_ORTHO,
+        VIEW_PERSPECTIVE
+    };
+
+    enum class CameraPreset
+    {
+        ONE_POINT,
+        TWO_POINT,
+        THREE_POINT,
+        FREE
+    };
+
+    enum class ObjectType
+    {
+        CUBE = 0,
+        CYLINDER = 1,
+        ROAD = 2
+    };
+
+    enum class MaterialType
+    {
+        ROUGH = 0,
+        GLOSSY = 1
+    };
 
     struct Vec3
     {
@@ -22,25 +43,48 @@ namespace
         float z;
     };
 
-    float gCameraX = 0.0f;
-    float gCameraY = 2.0f;
-    float gCameraZ = 18.0f;
-    float gCameraYaw = 0.0f;
-    float gCameraPitch = 0.0f;
-    float gObjectPosX = 0.0f;
-    float gObjectPosZ = 0.0f;
-    bool gIsDragging = false;
-    int gLastMouseX = 0;
-    int gLastMouseY = 0;
-
-    bool gKeyDown[256] = {false};
-
-    constexpr float kPi = 3.14159265358979323846f;
-
-    float ToRadians(const float degree)
+    struct SceneObject
     {
-        return degree * (kPi / 180.0f);
-    }
+        ObjectType type;
+        Vec3 position;
+        float rotationY;
+        MaterialType material;
+    };
+
+    struct AppState
+    {
+        AppMode activeMode = AppMode::VIEW_PERSPECTIVE;
+        CameraPreset cameraPreset = CameraPreset::ONE_POINT;
+        int selectedObjectIndex = 0;
+        bool isDragging = false;
+        bool smoothShading = true;
+        bool directionalLightEnabled = true;
+        int lastMouseX = 0;
+        int lastMouseY = 0;
+    };
+
+    AppState gState;
+
+    int gWindowWidth = 960;
+    int gWindowHeight = 640;
+
+    constexpr int kGridHalfSize = 20;
+    constexpr float kGridStep = 1.0f;
+    constexpr float kOrthoSize = 12.0f;
+    constexpr float kObjectMoveLimit = 18.0f;
+    constexpr float kGridY = 0.01f;
+    constexpr float kEditMoveSpeed = 0.18f;
+    constexpr float kPi = 3.14159265358979323846f;
+    constexpr float kMouseLookSensitivity = 0.17f;
+
+    Vec3 gPointLightPos = {8.0f, 6.0f, 8.0f};
+    Vec3 gViewTarget = {0.0f, 2.0f, 0.0f};
+    float gViewYawDeg = 0.0f;
+    float gViewPitchDeg = 0.0f;
+    float gViewDistance = 18.0f;
+
+    std::vector<SceneObject> gSceneObjects;
+    bool gKeyDown[256] = {false};
 
     float Clamp(const float value, const float minValue, const float maxValue)
     {
@@ -55,130 +99,464 @@ namespace
         return value;
     }
 
-    void ClampObjectPosition()
+    float ToRadians(const float degree)
     {
-        gObjectPosX = Clamp(gObjectPosX, -kObjectMoveLimit, kObjectMoveLimit);
-        gObjectPosZ = Clamp(gObjectPosZ, -kObjectMoveLimit, kObjectMoveLimit);
+        return degree * (kPi / 180.0f);
     }
 
-    Vec3 GetCameraDirection()
+    void ApplyShadingMode()
     {
-        const float yawRad = ToRadians(gCameraYaw);
-        const float pitchRad = ToRadians(gCameraPitch);
-
-        Vec3 direction;
-        direction.x = std::sin(yawRad) * std::cos(pitchRad);
-        direction.y = std::sin(pitchRad);
-        direction.z = -std::cos(yawRad) * std::cos(pitchRad);
-        return direction;
+        glShadeModel(gState.smoothShading ? GL_SMOOTH : GL_FLAT);
     }
 
-    void SetCameraFromEyeTarget(const Vec3 eye, const Vec3 target)
+    bool HasValidSelection()
     {
-        const float dx = target.x - eye.x;
-        const float dy = target.y - eye.y;
-        const float dz = target.z - eye.z;
-        const float length = std::sqrt(dx * dx + dy * dy + dz * dz);
+        return !gSceneObjects.empty() && gState.selectedObjectIndex >= 0 && gState.selectedObjectIndex < static_cast<int>(gSceneObjects.size());
+    }
 
-        if (length <= 0.0001f)
+    SceneObject *GetSelectedObject()
+    {
+        if (!HasValidSelection())
+        {
+            return nullptr;
+        }
+        return &gSceneObjects[gState.selectedObjectIndex];
+    }
+
+    void ClampSelectedObject()
+    {
+        SceneObject *selected = GetSelectedObject();
+        if (selected == nullptr)
         {
             return;
         }
 
-        gCameraX = eye.x;
-        gCameraY = eye.y;
-        gCameraZ = eye.z;
-
-        gCameraPitch = std::asin(dy / length) * 180.0f / kPi;
-        gCameraYaw = std::atan2(dx, -dz) * 180.0f / kPi;
+        selected->position.x = Clamp(selected->position.x, -kObjectMoveLimit, kObjectMoveLimit);
+        selected->position.z = Clamp(selected->position.z, -kObjectMoveLimit, kObjectMoveLimit);
     }
 
-    void ApplyPerspectivePreset(const int preset)
+    const char *ModeLabel()
     {
-        if (preset == 1)
+        return gState.activeMode == AppMode::EDIT_ORTHO ? "EDIT_ORTHO" : "VIEW_PERSPECTIVE";
+    }
+
+    const char *PresetLabel()
+    {
+        if (gState.activeMode == AppMode::EDIT_ORTHO)
         {
-            // 1-point perspective: camera faces straight toward scene depth axis.
-            SetCameraFromEyeTarget({0.0f, 2.0f, 18.0f}, {0.0f, 2.0f, 0.0f});
+            return "TOP_DOWN";
         }
-        else if (preset == 2)
+
+        switch (gState.cameraPreset)
         {
-            // 2-point perspective: camera views from corner with level horizon.
-            SetCameraFromEyeTarget({14.0f, 2.0f, 14.0f}, {0.0f, 2.0f, 0.0f});
+        case CameraPreset::ONE_POINT:
+            return "1_POINT";
+        case CameraPreset::TWO_POINT:
+            return "2_POINT";
+        case CameraPreset::THREE_POINT:
+            return "3_POINT";
+        case CameraPreset::FREE:
+            return "FREE";
         }
-        else if (preset == 3)
+
+        return "UNKNOWN";
+    }
+
+    void UpdateWindowTitle()
+    {
+        char title[512];
+        std::snprintf(title,
+                      sizeof(title),
+                      "GTI BTS | Mode:%s | Cam:%s | Sel:%d/%zu | L:%s | Shading:%s | Tab Mode | [/] Select | Space Add | 1/2/3 Preset | L Light | S Shading | Hold Left Drag",
+                      ModeLabel(),
+                      PresetLabel(),
+                      gSceneObjects.empty() ? 0 : (gState.selectedObjectIndex + 1),
+                      gSceneObjects.size(),
+                      gState.directionalLightEnabled ? "ON" : "OFF",
+                      gState.smoothShading ? "SMOOTH" : "FLAT");
+        glutSetWindowTitle(title);
+    }
+
+    void SetOrbitFromEyeTarget(const Vec3 eye, const Vec3 target)
+    {
+        const float dx = eye.x - target.x;
+        const float dy = eye.y - target.y;
+        const float dz = eye.z - target.z;
+        const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (distance <= 0.0001f)
         {
-            // 3-point perspective: high-angle view looking down at the scene center.
-            SetCameraFromEyeTarget({14.0f, 14.0f, 14.0f}, {0.0f, 0.0f, 0.0f});
+            return;
+        }
+
+        gViewTarget = target;
+        gViewDistance = distance;
+        gViewPitchDeg = std::asin(dy / distance) * 180.0f / kPi;
+        gViewYawDeg = std::atan2(dx, dz) * 180.0f / kPi;
+    }
+
+    void SetPerspectivePreset(const CameraPreset preset)
+    {
+        gState.cameraPreset = preset;
+
+        if (preset == CameraPreset::ONE_POINT)
+        {
+            SetOrbitFromEyeTarget({0.0f, 2.0f, 18.0f}, {0.0f, 2.0f, 0.0f});
+        }
+        else if (preset == CameraPreset::TWO_POINT)
+        {
+            SetOrbitFromEyeTarget({16.0f, 3.0f, 16.0f}, {0.0f, 2.0f, 0.0f});
+        }
+        else if (preset == CameraPreset::THREE_POINT)
+        {
+            SetOrbitFromEyeTarget({14.0f, 14.0f, 14.0f}, {0.0f, 0.0f, 0.0f});
+        }
+        else
+        {
+            gState.cameraPreset = CameraPreset::FREE;
         }
     }
 
-    void SetProjection()
+    void SelectAdjacentObject(const int direction)
+    {
+        if (gSceneObjects.empty())
+        {
+            gState.selectedObjectIndex = 0;
+            return;
+        }
+
+        const int count = static_cast<int>(gSceneObjects.size());
+        int idx = gState.selectedObjectIndex;
+        idx = (idx + direction + count) % count;
+        gState.selectedObjectIndex = idx;
+    }
+
+    void AddSceneObject(const ObjectType type, const MaterialType material, const Vec3 position, const float rotationY)
+    {
+        SceneObject obj;
+        obj.type = type;
+        obj.material = material;
+        obj.position = position;
+        obj.rotationY = rotationY;
+        gSceneObjects.push_back(obj);
+    }
+
+    void InitializeSceneData()
+    {
+        gSceneObjects.clear();
+
+        AddSceneObject(ObjectType::ROAD, MaterialType::ROUGH, {0.0f, 0.12f, 0.0f}, 0.0f);
+        AddSceneObject(ObjectType::CUBE, MaterialType::GLOSSY, {0.0f, 1.0f, 0.0f}, 0.0f);
+        AddSceneObject(ObjectType::CYLINDER, MaterialType::ROUGH, {4.0f, 0.0f, 2.0f}, 0.0f);
+
+        gState.selectedObjectIndex = 1;
+        SetPerspectivePreset(CameraPreset::ONE_POINT);
+    }
+
+    void AddNewObjectInEditMode()
+    {
+        if (gState.activeMode != AppMode::EDIT_ORTHO)
+        {
+            return;
+        }
+
+        const int pattern = static_cast<int>(gSceneObjects.size()) % 3;
+        ObjectType type = ObjectType::CUBE;
+        MaterialType material = MaterialType::GLOSSY;
+        Vec3 position = {0.0f, 1.0f, 0.0f};
+
+        if (SceneObject *selected = GetSelectedObject())
+        {
+            position = selected->position;
+            position.x += 2.0f;
+        }
+
+        if (pattern == 1)
+        {
+            type = ObjectType::CYLINDER;
+            material = MaterialType::ROUGH;
+            position.y = 0.0f;
+        }
+        else if (pattern == 2)
+        {
+            type = ObjectType::ROAD;
+            material = MaterialType::ROUGH;
+            position.y = 0.12f;
+        }
+        else
+        {
+            type = ObjectType::CUBE;
+            material = MaterialType::GLOSSY;
+            position.y = 1.0f;
+        }
+
+        AddSceneObject(type, material, position, 0.0f);
+        gState.selectedObjectIndex = static_cast<int>(gSceneObjects.size()) - 1;
+        ClampSelectedObject();
+    }
+
+    void MoveSelectedObject(const float deltaX, const float deltaZ)
+    {
+        SceneObject *selected = GetSelectedObject();
+        if (selected == nullptr)
+        {
+            return;
+        }
+
+        selected->position.x += deltaX;
+        selected->position.z += deltaZ;
+        ClampSelectedObject();
+    }
+
+    void ConfigureProjectionMatrix()
     {
         const float aspect = (gWindowHeight == 0) ? 1.0f : static_cast<float>(gWindowWidth) / static_cast<float>(gWindowHeight);
 
         glMatrixMode(GL_PROJECTION);
         glLoadIdentity();
 
-        if (gUsePerspective)
-        {
-            gluPerspective(60.0, aspect, 0.1, 200.0);
-        }
-        else
+        if (gState.activeMode == AppMode::EDIT_ORTHO)
         {
             glOrtho(-kOrthoSize * aspect, kOrthoSize * aspect, -kOrthoSize, kOrthoSize, -100.0, 100.0);
         }
-
-        glMatrixMode(GL_MODELVIEW);
+        else
+        {
+            gluPerspective(60.0, aspect, 0.1, 200.0);
+        }
     }
 
-    void DrawGrid(const int halfSize, const float step)
+    void ApplyCameraViewMatrix()
     {
+        glMatrixMode(GL_MODELVIEW);
+        glLoadIdentity();
+
+        if (gState.activeMode == AppMode::EDIT_ORTHO)
+        {
+            gluLookAt(0.0, 24.0, 0.0,
+                      0.0, 0.0, 0.0,
+                      0.0, 0.0, -1.0);
+            return;
+        }
+
+        const float yawRad = ToRadians(gViewYawDeg);
+        const float pitchRad = ToRadians(gViewPitchDeg);
+        const float cosPitch = std::cos(pitchRad);
+
+        const Vec3 eye = {
+            gViewTarget.x + std::sin(yawRad) * cosPitch * gViewDistance,
+            gViewTarget.y + std::sin(pitchRad) * gViewDistance,
+            gViewTarget.z + std::cos(yawRad) * cosPitch * gViewDistance};
+
+        gluLookAt(eye.x, eye.y, eye.z,
+                  gViewTarget.x, gViewTarget.y, gViewTarget.z,
+                  0.0, 1.0, 0.0);
+    }
+
+    void ApplyObjectMaterial(const MaterialType material, const bool selected)
+    {
+        GLfloat ambient[4] = {0.10f, 0.10f, 0.10f, 1.0f};
+        GLfloat diffuse[4] = {0.50f, 0.50f, 0.50f, 1.0f};
+        GLfloat specular[4] = {0.08f, 0.08f, 0.08f, 1.0f};
+        GLfloat emission[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        float shininess = 8.0f;
+
+        if (material == MaterialType::GLOSSY)
+        {
+            ambient[0] = 0.20f;
+            ambient[1] = 0.07f;
+            ambient[2] = 0.03f;
+            diffuse[0] = 0.90f;
+            diffuse[1] = 0.34f;
+            diffuse[2] = 0.18f;
+            specular[0] = 0.95f;
+            specular[1] = 0.95f;
+            specular[2] = 0.95f;
+            shininess = 96.0f;
+        }
+
+        if (selected && gState.activeMode == AppMode::EDIT_ORTHO)
+        {
+            emission[0] = 0.12f;
+            emission[1] = 0.12f;
+            emission[2] = 0.22f;
+        }
+
+        glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, ambient);
+        glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, diffuse);
+        glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, specular);
+        glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, shininess);
+        glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, emission);
+    }
+
+    void SetupLights()
+    {
+        glEnable(GL_LIGHTING);
+
+        if (gState.directionalLightEnabled)
+        {
+            glEnable(GL_LIGHT0);
+        }
+        else
+        {
+            glDisable(GL_LIGHT0);
+        }
+        glEnable(GL_LIGHT1);
+
+        const GLfloat globalAmbient[] = {0.08f, 0.08f, 0.09f, 1.0f};
+        glLightModelfv(GL_LIGHT_MODEL_AMBIENT, globalAmbient);
+
+        const GLfloat dirAmbient[] = {0.08f, 0.08f, 0.07f, 1.0f};
+        const GLfloat dirDiffuse[] = {0.75f, 0.72f, 0.66f, 1.0f};
+        const GLfloat dirSpecular[] = {0.40f, 0.38f, 0.34f, 1.0f};
+        const GLfloat dirPosition[] = {-0.45f, 1.0f, 0.25f, 0.0f};
+        glLightfv(GL_LIGHT0, GL_AMBIENT, dirAmbient);
+        glLightfv(GL_LIGHT0, GL_DIFFUSE, dirDiffuse);
+        glLightfv(GL_LIGHT0, GL_SPECULAR, dirSpecular);
+        glLightfv(GL_LIGHT0, GL_POSITION, dirPosition);
+
+        const GLfloat pointAmbient[] = {0.05f, 0.04f, 0.03f, 1.0f};
+        const GLfloat pointDiffuse[] = {1.0f, 0.90f, 0.70f, 1.0f};
+        const GLfloat pointSpecular[] = {1.0f, 0.95f, 0.80f, 1.0f};
+        const GLfloat pointPosition[] = {gPointLightPos.x, gPointLightPos.y, gPointLightPos.z, 1.0f};
+        glLightfv(GL_LIGHT1, GL_AMBIENT, pointAmbient);
+        glLightfv(GL_LIGHT1, GL_DIFFUSE, pointDiffuse);
+        glLightfv(GL_LIGHT1, GL_SPECULAR, pointSpecular);
+        glLightfv(GL_LIGHT1, GL_POSITION, pointPosition);
+        glLightf(GL_LIGHT1, GL_CONSTANT_ATTENUATION, 1.0f);
+        glLightf(GL_LIGHT1, GL_LINEAR_ATTENUATION, 0.03f);
+        glLightf(GL_LIGHT1, GL_QUADRATIC_ATTENUATION, 0.01f);
+    }
+
+    void DrawCylinderPrimitive(const float radius, const float height)
+    {
+        GLUquadric *quad = gluNewQuadric();
+        if (quad == nullptr)
+        {
+            return;
+        }
+
+        gluQuadricNormals(quad, GLU_SMOOTH);
+
+        glPushMatrix();
+        glRotatef(-90.0f, 1.0f, 0.0f, 0.0f);
+        gluCylinder(quad, radius, radius, height, 24, 1);
+
+        glPushMatrix();
+        glRotatef(180.0f, 1.0f, 0.0f, 0.0f);
+        gluDisk(quad, 0.0, radius, 24, 1);
+        glPopMatrix();
+
+        glTranslatef(0.0f, 0.0f, height);
+        gluDisk(quad, 0.0, radius, 24, 1);
+        glPopMatrix();
+
+        gluDeleteQuadric(quad);
+    }
+
+    void DrawObjectGeometry(const SceneObject &obj)
+    {
+        switch (obj.type)
+        {
+        case ObjectType::CUBE:
+            glutSolidCube(2.0);
+            break;
+        case ObjectType::CYLINDER:
+            DrawCylinderPrimitive(0.7f, 2.2f);
+            break;
+        case ObjectType::ROAD:
+            glScalef(6.0f, 0.24f, 3.0f);
+            glutSolidCube(1.0f);
+            break;
+        }
+    }
+
+    void DrawGrid()
+    {
+        const GLboolean lightingEnabled = glIsEnabled(GL_LIGHTING);
+        if (lightingEnabled)
+        {
+            glDisable(GL_LIGHTING);
+        }
+
         glColor3f(0.35f, 0.35f, 0.35f);
         glBegin(GL_LINES);
-        for (int i = -halfSize; i <= halfSize; ++i)
+        for (int i = -kGridHalfSize; i <= kGridHalfSize; ++i)
         {
-            const float k = i * step;
-            glVertex3f(k, 0.0f, -halfSize * step);
-            glVertex3f(k, 0.0f, halfSize * step);
+            const float k = i * kGridStep;
+            glVertex3f(k, kGridY, -kGridHalfSize * kGridStep);
+            glVertex3f(k, kGridY, kGridHalfSize * kGridStep);
 
-            glVertex3f(-halfSize * step, 0.0f, k);
-            glVertex3f(halfSize * step, 0.0f, k);
+            glVertex3f(-kGridHalfSize * kGridStep, kGridY, k);
+            glVertex3f(kGridHalfSize * kGridStep, kGridY, k);
         }
         glEnd();
+
+        if (lightingEnabled)
+        {
+            glEnable(GL_LIGHTING);
+        }
     }
 
-    void DrawReferenceCube()
+    void DrawSceneObjects()
+    {
+        for (int i = 0; i < static_cast<int>(gSceneObjects.size()); ++i)
+        {
+            const SceneObject &obj = gSceneObjects[i];
+            const bool isSelected = (i == gState.selectedObjectIndex);
+
+            glPushMatrix();
+            glTranslatef(obj.position.x, obj.position.y, obj.position.z);
+            glRotatef(obj.rotationY, 0.0f, 1.0f, 0.0f);
+            ApplyObjectMaterial(obj.material, isSelected);
+            DrawObjectGeometry(obj);
+            glPopMatrix();
+        }
+
+        const GLfloat noEmission[] = {0.0f, 0.0f, 0.0f, 1.0f};
+        glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, noEmission);
+    }
+
+    void DrawPointLightMarker()
     {
         glPushMatrix();
-        glTranslatef(gObjectPosX, 1.0f, gObjectPosZ);
-        glColor3f(0.92f, 0.32f, 0.18f);
-        glutSolidCube(2.0);
+        glTranslatef(gPointLightPos.x, gPointLightPos.y, gPointLightPos.z);
+
+        const GLfloat ambient[] = {0.20f, 0.16f, 0.08f, 1.0f};
+        const GLfloat diffuse[] = {0.92f, 0.82f, 0.45f, 1.0f};
+        const GLfloat specular[] = {0.0f, 0.0f, 0.0f, 1.0f};
+        const GLfloat emission[] = {0.95f, 0.80f, 0.35f, 1.0f};
+        const GLfloat noEmission[] = {0.0f, 0.0f, 0.0f, 1.0f};
+
+        glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, ambient);
+        glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, diffuse);
+        glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, specular);
+        glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 4.0f);
+        glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, emission);
+        glutSolidSphere(0.35, 18, 18);
+        glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, noEmission);
+
         glPopMatrix();
     }
 
     void Display()
     {
+        // Step 1: clear color and depth buffer.
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        glLoadIdentity();
 
-        if (gUsePerspective)
-        {
-            const Vec3 dir = GetCameraDirection();
-            gluLookAt(gCameraX, gCameraY, gCameraZ,
-                      gCameraX + dir.x, gCameraY + dir.y, gCameraZ + dir.z,
-                      0.0, 1.0, 0.0);
-        }
-        else
-        {
-            // Top-down orthographic view; up vector uses -Z to avoid parallel direction.
-            gluLookAt(0.0, 20.0, 0.0,
-                      0.0, 0.0, 0.0,
-                      0.0, 0.0, -1.0);
-        }
+        // Step 2: determine projection matrix.
+        ConfigureProjectionMatrix();
 
-        DrawGrid(kGridHalfSize, kGridStep);
-        DrawReferenceCube();
+        // Step 3: determine camera view matrix.
+        ApplyCameraViewMatrix();
 
+        // Step 4: place and compute lights in world space.
+        SetupLights();
+
+        // Step 5: render geometry by looping scene data.
+        DrawGrid();
+        DrawSceneObjects();
+        DrawPointLightMarker();
+
+        // Step 6: swap buffers.
         glutSwapBuffers();
     }
 
@@ -191,21 +569,8 @@ namespace
 
         gWindowWidth = width;
         gWindowHeight = height;
-
         glViewport(0, 0, width, height);
-        SetProjection();
-    }
-
-    void UpdateWindowTitle()
-    {
-        if (gUsePerspective)
-        {
-            glutSetWindowTitle("GTI BTS - Perspective | Tab Toggle | 1/2/3 Preset | WASD+QE Move | Hold Left Click + Drag Look");
-        }
-        else
-        {
-            glutSetWindowTitle("GTI BTS - Orthographic Edit | Tab Toggle | WASD Move Object | Left Drag Move Object");
-        }
+        glutPostRedisplay();
     }
 
     void KeyboardDown(unsigned char key, int, int)
@@ -219,72 +584,98 @@ namespace
 
         if (key == '\t')
         {
-            gUsePerspective = !gUsePerspective;
-            gIsDragging = false;
+            if (gState.activeMode == AppMode::EDIT_ORTHO)
+            {
+                gState.activeMode = AppMode::VIEW_PERSPECTIVE;
+            }
+            else
+            {
+                gState.activeMode = AppMode::EDIT_ORTHO;
+            }
+
+            gState.isDragging = false;
             glutSetCursor(GLUT_CURSOR_LEFT_ARROW);
-            SetProjection();
             UpdateWindowTitle();
             glutPostRedisplay();
             return;
         }
 
-        if (key >= '1' && key <= '3')
+        if (gState.activeMode == AppMode::EDIT_ORTHO)
         {
-            gUsePerspective = true;
-            ApplyPerspectivePreset(key - '0');
-            gIsDragging = false;
-            glutSetCursor(GLUT_CURSOR_LEFT_ARROW);
-            SetProjection();
+            if (key == ' ')
+            {
+                AddNewObjectInEditMode();
+                UpdateWindowTitle();
+                glutPostRedisplay();
+                return;
+            }
+
+            if (key == '[')
+            {
+                SelectAdjacentObject(-1);
+                UpdateWindowTitle();
+                glutPostRedisplay();
+                return;
+            }
+
+            if (key == ']')
+            {
+                SelectAdjacentObject(1);
+                UpdateWindowTitle();
+                glutPostRedisplay();
+                return;
+            }
+
+            if (lowered == 'w' || lowered == 'a' || lowered == 's' || lowered == 'd')
+            {
+                gKeyDown[lowered] = true;
+            }
+            return;
+        }
+
+        // VIEW_PERSPECTIVE input state transitions.
+        if (key == '1')
+        {
+            SetPerspectivePreset(CameraPreset::ONE_POINT);
             UpdateWindowTitle();
             glutPostRedisplay();
             return;
         }
-
-        gKeyDown[lowered] = true;
+        if (key == '2')
+        {
+            SetPerspectivePreset(CameraPreset::TWO_POINT);
+            UpdateWindowTitle();
+            glutPostRedisplay();
+            return;
+        }
+        if (key == '3')
+        {
+            SetPerspectivePreset(CameraPreset::THREE_POINT);
+            UpdateWindowTitle();
+            glutPostRedisplay();
+            return;
+        }
+        if (lowered == 'l')
+        {
+            gState.directionalLightEnabled = !gState.directionalLightEnabled;
+            UpdateWindowTitle();
+            glutPostRedisplay();
+            return;
+        }
+        if (lowered == 's')
+        {
+            gState.smoothShading = !gState.smoothShading;
+            ApplyShadingMode();
+            UpdateWindowTitle();
+            glutPostRedisplay();
+            return;
+        }
     }
 
     void KeyboardUp(unsigned char key, int, int)
     {
         const unsigned char lowered = static_cast<unsigned char>(std::tolower(key));
         gKeyDown[lowered] = false;
-    }
-
-    void MouseLook(int x, int y)
-    {
-        if (!gIsDragging)
-        {
-            return;
-        }
-
-        const int deltaX = x - gLastMouseX;
-        const int deltaY = y - gLastMouseY;
-        gLastMouseX = x;
-        gLastMouseY = y;
-
-        const float sensitivity = 0.17f;
-        if (deltaX == 0 && deltaY == 0)
-        {
-            return;
-        }
-
-        if (gUsePerspective)
-        {
-            gCameraYaw -= deltaX * sensitivity;
-            gCameraPitch += deltaY * sensitivity;
-            gCameraPitch = Clamp(gCameraPitch, -85.0f, 85.0f);
-        }
-        else
-        {
-            const float aspect = (gWindowHeight == 0) ? 1.0f : static_cast<float>(gWindowWidth) / static_cast<float>(gWindowHeight);
-            const float worldPerPixelX = (2.0f * kOrthoSize * aspect) / static_cast<float>(gWindowWidth);
-            const float worldPerPixelZ = (2.0f * kOrthoSize) / static_cast<float>(gWindowHeight);
-
-            gObjectPosX += deltaX * worldPerPixelX;
-            gObjectPosZ += deltaY * worldPerPixelZ;
-            ClampObjectPosition();
-        }
-
-        glutPostRedisplay();
     }
 
     void MouseButton(int button, int state, int x, int y)
@@ -296,107 +687,109 @@ namespace
 
         if (state == GLUT_DOWN)
         {
-            gIsDragging = true;
-            gLastMouseX = x;
-            gLastMouseY = y;
+            gState.isDragging = true;
+            gState.lastMouseX = x;
+            gState.lastMouseY = y;
             glutSetCursor(GLUT_CURSOR_INFO);
         }
         else if (state == GLUT_UP)
         {
-            gIsDragging = false;
+            gState.isDragging = false;
             glutSetCursor(GLUT_CURSOR_LEFT_ARROW);
         }
     }
 
-    void Idle()
+    void MouseDrag(int x, int y)
     {
-        bool changed = false;
-
-        if (gUsePerspective)
+        if (!gState.isDragging)
         {
-            const float moveSpeed = 0.18f;
-            const float yawRad = ToRadians(gCameraYaw);
-            const float forwardX = std::sin(yawRad);
-            const float forwardZ = -std::cos(yawRad);
-            const float rightX = std::cos(yawRad);
-            const float rightZ = std::sin(yawRad);
+            return;
+        }
 
-            if (gKeyDown[static_cast<unsigned char>('w')])
-            {
-                gCameraX += forwardX * moveSpeed;
-                gCameraZ += forwardZ * moveSpeed;
-                changed = true;
-            }
-            if (gKeyDown[static_cast<unsigned char>('s')])
-            {
-                gCameraX -= forwardX * moveSpeed;
-                gCameraZ -= forwardZ * moveSpeed;
-                changed = true;
-            }
-            if (gKeyDown[static_cast<unsigned char>('a')])
-            {
-                gCameraX -= rightX * moveSpeed;
-                gCameraZ -= rightZ * moveSpeed;
-                changed = true;
-            }
-            if (gKeyDown[static_cast<unsigned char>('d')])
-            {
-                gCameraX += rightX * moveSpeed;
-                gCameraZ += rightZ * moveSpeed;
-                changed = true;
-            }
-            if (gKeyDown[static_cast<unsigned char>('q')])
-            {
-                gCameraY -= moveSpeed;
-                changed = true;
-            }
-            if (gKeyDown[static_cast<unsigned char>('e')])
-            {
-                gCameraY += moveSpeed;
-                changed = true;
-            }
+        const int deltaX = x - gState.lastMouseX;
+        const int deltaY = y - gState.lastMouseY;
+        gState.lastMouseX = x;
+        gState.lastMouseY = y;
+
+        if (deltaX == 0 && deltaY == 0)
+        {
+            return;
+        }
+
+        if (gState.activeMode == AppMode::EDIT_ORTHO)
+        {
+            const float aspect = (gWindowHeight == 0) ? 1.0f : static_cast<float>(gWindowWidth) / static_cast<float>(gWindowHeight);
+            const float worldPerPixelX = (2.0f * kOrthoSize * aspect) / static_cast<float>(gWindowWidth);
+            const float worldPerPixelZ = (2.0f * kOrthoSize) / static_cast<float>(gWindowHeight);
+            MoveSelectedObject(deltaX * worldPerPixelX, deltaY * worldPerPixelZ);
         }
         else
         {
-            const float editMoveSpeed = 0.18f;
-            if (gKeyDown[static_cast<unsigned char>('w')])
-            {
-                gObjectPosZ -= editMoveSpeed;
-                changed = true;
-            }
-            if (gKeyDown[static_cast<unsigned char>('s')])
-            {
-                gObjectPosZ += editMoveSpeed;
-                changed = true;
-            }
-            if (gKeyDown[static_cast<unsigned char>('a')])
-            {
-                gObjectPosX -= editMoveSpeed;
-                changed = true;
-            }
-            if (gKeyDown[static_cast<unsigned char>('d')])
-            {
-                gObjectPosX += editMoveSpeed;
-                changed = true;
-            }
+            gViewYawDeg -= deltaX * kMouseLookSensitivity;
+            gViewPitchDeg += deltaY * kMouseLookSensitivity;
+            gViewPitchDeg = Clamp(gViewPitchDeg, -85.0f, 85.0f);
 
-            if (changed)
+            if (gState.cameraPreset != CameraPreset::FREE)
             {
-                ClampObjectPosition();
+                gState.cameraPreset = CameraPreset::FREE;
+                UpdateWindowTitle();
             }
+        }
+
+        glutPostRedisplay();
+    }
+
+    void Idle()
+    {
+        if (gState.activeMode != AppMode::EDIT_ORTHO)
+        {
+            return;
+        }
+
+        bool changed = false;
+        float deltaX = 0.0f;
+        float deltaZ = 0.0f;
+
+        if (gKeyDown[static_cast<unsigned char>('w')])
+        {
+            deltaZ -= kEditMoveSpeed;
+            changed = true;
+        }
+        if (gKeyDown[static_cast<unsigned char>('s')])
+        {
+            deltaZ += kEditMoveSpeed;
+            changed = true;
+        }
+        if (gKeyDown[static_cast<unsigned char>('a')])
+        {
+            deltaX -= kEditMoveSpeed;
+            changed = true;
+        }
+        if (gKeyDown[static_cast<unsigned char>('d')])
+        {
+            deltaX += kEditMoveSpeed;
+            changed = true;
         }
 
         if (changed)
         {
+            MoveSelectedObject(deltaX, deltaZ);
             glutPostRedisplay();
         }
     }
 
     void InitGL()
     {
-        ApplyPerspectivePreset(1);
+        InitializeSceneData();
+
         glClearColor(0.08f, 0.09f, 0.12f, 1.0f);
         glEnable(GL_DEPTH_TEST);
+        glEnable(GL_LIGHTING);
+        glEnable(GL_LIGHT0);
+        glEnable(GL_LIGHT1);
+        glEnable(GL_NORMALIZE);
+        ApplyShadingMode();
+
         glutIgnoreKeyRepeat(1);
         glutSetCursor(GLUT_CURSOR_LEFT_ARROW);
     }
@@ -407,10 +800,9 @@ int main(int argc, char **argv)
     glutInit(&argc, argv);
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH);
     glutInitWindowSize(gWindowWidth, gWindowHeight);
-    glutCreateWindow("GTI BTS - Perspective (Tab to toggle)");
+    glutCreateWindow("GTI BTS");
 
     InitGL();
-    SetProjection();
     UpdateWindowTitle();
 
     glutDisplayFunc(Display);
@@ -418,7 +810,7 @@ int main(int argc, char **argv)
     glutKeyboardFunc(KeyboardDown);
     glutKeyboardUpFunc(KeyboardUp);
     glutMouseFunc(MouseButton);
-    glutMotionFunc(MouseLook);
+    glutMotionFunc(MouseDrag);
     glutIdleFunc(Idle);
 
     glutMainLoop();
