@@ -1,6 +1,8 @@
 #include <GL/gl.h>
 #include <GL/glu.h>
 #include <GL/glut.h>
+#include <cmath>
+#include <cctype>
 #include <cstdlib>
 
 namespace
@@ -8,6 +10,93 @@ namespace
     bool gUsePerspective = true;
     int gWindowWidth = 960;
     int gWindowHeight = 640;
+
+    struct Vec3
+    {
+        float x;
+        float y;
+        float z;
+    };
+
+    float gCameraX = 0.0f;
+    float gCameraY = 2.0f;
+    float gCameraZ = 18.0f;
+    float gCameraYaw = 0.0f;
+    float gCameraPitch = 0.0f;
+
+    bool gKeyDown[256] = {false};
+    bool gSpecialDown[256] = {false};
+
+    constexpr float kPi = 3.14159265358979323846f;
+
+    float ToRadians(const float degree)
+    {
+        return degree * (kPi / 180.0f);
+    }
+
+    float Clamp(const float value, const float minValue, const float maxValue)
+    {
+        if (value < minValue)
+        {
+            return minValue;
+        }
+        if (value > maxValue)
+        {
+            return maxValue;
+        }
+        return value;
+    }
+
+    Vec3 GetCameraDirection()
+    {
+        const float yawRad = ToRadians(gCameraYaw);
+        const float pitchRad = ToRadians(gCameraPitch);
+
+        Vec3 direction;
+        direction.x = std::sin(yawRad) * std::cos(pitchRad);
+        direction.y = std::sin(pitchRad);
+        direction.z = -std::cos(yawRad) * std::cos(pitchRad);
+        return direction;
+    }
+
+    void SetCameraFromEyeTarget(const Vec3 eye, const Vec3 target)
+    {
+        const float dx = target.x - eye.x;
+        const float dy = target.y - eye.y;
+        const float dz = target.z - eye.z;
+        const float length = std::sqrt(dx * dx + dy * dy + dz * dz);
+
+        if (length <= 0.0001f)
+        {
+            return;
+        }
+
+        gCameraX = eye.x;
+        gCameraY = eye.y;
+        gCameraZ = eye.z;
+
+        gCameraPitch = std::asin(dy / length) * 180.0f / kPi;
+        gCameraYaw = std::atan2(dx, -dz) * 180.0f / kPi;
+    }
+
+    void ApplyPerspectivePreset(const int preset)
+    {
+        if (preset == 1)
+        {
+            // 1-point perspective: camera faces straight toward scene depth axis.
+            SetCameraFromEyeTarget({0.0f, 2.0f, 18.0f}, {0.0f, 2.0f, 0.0f});
+        }
+        else if (preset == 2)
+        {
+            // 2-point perspective: camera views from corner with level horizon.
+            SetCameraFromEyeTarget({14.0f, 2.0f, 14.0f}, {0.0f, 2.0f, 0.0f});
+        }
+        else if (preset == 3)
+        {
+            // 3-point perspective: high-angle view looking down at the scene center.
+            SetCameraFromEyeTarget({14.0f, 14.0f, 14.0f}, {0.0f, 0.0f, 0.0f});
+        }
+    }
 
     void SetProjection()
     {
@@ -61,8 +150,9 @@ namespace
 
         if (gUsePerspective)
         {
-            gluLookAt(10.0, 8.0, 10.0,
-                      0.0, 0.0, 0.0,
+            const Vec3 dir = GetCameraDirection();
+            gluLookAt(gCameraX, gCameraY, gCameraZ,
+                      gCameraX + dir.x, gCameraY + dir.y, gCameraZ + dir.z,
                       0.0, 1.0, 0.0);
         }
         else
@@ -97,7 +187,7 @@ namespace
     {
         if (gUsePerspective)
         {
-            glutSetWindowTitle("GTI BTS - Perspective (Tab to toggle)");
+            glutSetWindowTitle("GTI BTS - Perspective | Tab Toggle | 1/2/3 Preset | WASD+QE Move | Arrow Look");
         }
         else
         {
@@ -105,8 +195,10 @@ namespace
         }
     }
 
-    void Keyboard(unsigned char key, int, int)
+    void KeyboardDown(unsigned char key, int, int)
     {
+        const unsigned char lowered = static_cast<unsigned char>(std::tolower(key));
+
         if (key == 27)
         {
             std::exit(0);
@@ -118,13 +210,129 @@ namespace
             SetProjection();
             UpdateWindowTitle();
             glutPostRedisplay();
+            return;
+        }
+
+        if (key >= '1' && key <= '3')
+        {
+            gUsePerspective = true;
+            ApplyPerspectivePreset(key - '0');
+            SetProjection();
+            UpdateWindowTitle();
+            glutPostRedisplay();
+            return;
+        }
+
+        gKeyDown[lowered] = true;
+    }
+
+    void KeyboardUp(unsigned char key, int, int)
+    {
+        const unsigned char lowered = static_cast<unsigned char>(std::tolower(key));
+        gKeyDown[lowered] = false;
+    }
+
+    void SpecialDown(int key, int, int)
+    {
+        if (key >= 0 && key < 256)
+        {
+            gSpecialDown[key] = true;
+        }
+    }
+
+    void SpecialUp(int key, int, int)
+    {
+        if (key >= 0 && key < 256)
+        {
+            gSpecialDown[key] = false;
+        }
+    }
+
+    void Idle()
+    {
+        bool changed = false;
+
+        if (gUsePerspective)
+        {
+            const float moveSpeed = 0.18f;
+            const float turnSpeed = 0.9f;
+            const float yawRad = ToRadians(gCameraYaw);
+            const float forwardX = std::sin(yawRad);
+            const float forwardZ = -std::cos(yawRad);
+            const float rightX = std::cos(yawRad);
+            const float rightZ = std::sin(yawRad);
+
+            if (gKeyDown[static_cast<unsigned char>('w')])
+            {
+                gCameraX += forwardX * moveSpeed;
+                gCameraZ += forwardZ * moveSpeed;
+                changed = true;
+            }
+            if (gKeyDown[static_cast<unsigned char>('s')])
+            {
+                gCameraX -= forwardX * moveSpeed;
+                gCameraZ -= forwardZ * moveSpeed;
+                changed = true;
+            }
+            if (gKeyDown[static_cast<unsigned char>('a')])
+            {
+                gCameraX -= rightX * moveSpeed;
+                gCameraZ -= rightZ * moveSpeed;
+                changed = true;
+            }
+            if (gKeyDown[static_cast<unsigned char>('d')])
+            {
+                gCameraX += rightX * moveSpeed;
+                gCameraZ += rightZ * moveSpeed;
+                changed = true;
+            }
+            if (gKeyDown[static_cast<unsigned char>('q')])
+            {
+                gCameraY -= moveSpeed;
+                changed = true;
+            }
+            if (gKeyDown[static_cast<unsigned char>('e')])
+            {
+                gCameraY += moveSpeed;
+                changed = true;
+            }
+
+            if (gSpecialDown[GLUT_KEY_LEFT])
+            {
+                gCameraYaw -= turnSpeed;
+                changed = true;
+            }
+            if (gSpecialDown[GLUT_KEY_RIGHT])
+            {
+                gCameraYaw += turnSpeed;
+                changed = true;
+            }
+            if (gSpecialDown[GLUT_KEY_UP])
+            {
+                gCameraPitch += turnSpeed;
+                changed = true;
+            }
+            if (gSpecialDown[GLUT_KEY_DOWN])
+            {
+                gCameraPitch -= turnSpeed;
+                changed = true;
+            }
+
+            gCameraPitch = Clamp(gCameraPitch, -85.0f, 85.0f);
+        }
+
+        if (changed)
+        {
+            glutPostRedisplay();
         }
     }
 
     void InitGL()
     {
+        ApplyPerspectivePreset(1);
         glClearColor(0.08f, 0.09f, 0.12f, 1.0f);
         glEnable(GL_DEPTH_TEST);
+        glutIgnoreKeyRepeat(1);
     }
 } // namespace
 
@@ -137,10 +345,15 @@ int main(int argc, char **argv)
 
     InitGL();
     SetProjection();
+    UpdateWindowTitle();
 
     glutDisplayFunc(Display);
     glutReshapeFunc(Reshape);
-    glutKeyboardFunc(Keyboard);
+    glutKeyboardFunc(KeyboardDown);
+    glutKeyboardUpFunc(KeyboardUp);
+    glutSpecialFunc(SpecialDown);
+    glutSpecialUpFunc(SpecialUp);
+    glutIdleFunc(Idle);
 
     glutMainLoop();
     return 0;
