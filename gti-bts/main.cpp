@@ -23,9 +23,11 @@ namespace
     float gCameraZ = 18.0f;
     float gCameraYaw = 0.0f;
     float gCameraPitch = 0.0f;
+    bool gIsDragging = false;
+    int gLastMouseX = 0;
+    int gLastMouseY = 0;
 
     bool gKeyDown[256] = {false};
-    bool gSpecialDown[256] = {false};
 
     constexpr float kPi = 3.14159265358979323846f;
 
@@ -187,7 +189,7 @@ namespace
     {
         if (gUsePerspective)
         {
-            glutSetWindowTitle("GTI BTS - Perspective | Tab Toggle | 1/2/3 Preset | WASD+QE Move | Arrow Look");
+            glutSetWindowTitle("GTI BTS - Perspective | Tab Toggle | 1/2/3 Preset | WASD+QE Move | Hold Left Click + Drag Look");
         }
         else
         {
@@ -207,6 +209,8 @@ namespace
         if (key == '\t')
         {
             gUsePerspective = !gUsePerspective;
+            gIsDragging = false;
+            glutSetCursor(GLUT_CURSOR_LEFT_ARROW);
             SetProjection();
             UpdateWindowTitle();
             glutPostRedisplay();
@@ -217,6 +221,8 @@ namespace
         {
             gUsePerspective = true;
             ApplyPerspectivePreset(key - '0');
+            gIsDragging = false;
+            glutSetCursor(GLUT_CURSOR_LEFT_ARROW);
             SetProjection();
             UpdateWindowTitle();
             glutPostRedisplay();
@@ -232,19 +238,53 @@ namespace
         gKeyDown[lowered] = false;
     }
 
-    void SpecialDown(int key, int, int)
+    void MouseLook(int x, int y)
     {
-        if (key >= 0 && key < 256)
+        if (!gUsePerspective || !gIsDragging)
         {
-            gSpecialDown[key] = true;
+            return;
+        }
+
+        const int deltaX = x - gLastMouseX;
+        const int deltaY = y - gLastMouseY;
+        gLastMouseX = x;
+        gLastMouseY = y;
+
+        const float sensitivity = 0.17f;
+        if (deltaX != 0 || deltaY != 0)
+        {
+            gCameraYaw -= deltaX * sensitivity;
+            gCameraPitch += deltaY * sensitivity;
+            gCameraPitch = Clamp(gCameraPitch, -85.0f, 85.0f);
+            glutPostRedisplay();
         }
     }
 
-    void SpecialUp(int key, int, int)
+    void MouseButton(int button, int state, int x, int y)
     {
-        if (key >= 0 && key < 256)
+        if (button != GLUT_LEFT_BUTTON)
         {
-            gSpecialDown[key] = false;
+            return;
+        }
+
+        if (!gUsePerspective)
+        {
+            gIsDragging = false;
+            glutSetCursor(GLUT_CURSOR_LEFT_ARROW);
+            return;
+        }
+
+        if (state == GLUT_DOWN)
+        {
+            gIsDragging = true;
+            gLastMouseX = x;
+            gLastMouseY = y;
+            glutSetCursor(GLUT_CURSOR_INFO);
+        }
+        else if (state == GLUT_UP)
+        {
+            gIsDragging = false;
+            glutSetCursor(GLUT_CURSOR_LEFT_ARROW);
         }
     }
 
@@ -255,7 +295,6 @@ namespace
         if (gUsePerspective)
         {
             const float moveSpeed = 0.18f;
-            const float turnSpeed = 0.9f;
             const float yawRad = ToRadians(gCameraYaw);
             const float forwardX = std::sin(yawRad);
             const float forwardZ = -std::cos(yawRad);
@@ -296,29 +335,6 @@ namespace
                 gCameraY += moveSpeed;
                 changed = true;
             }
-
-            if (gSpecialDown[GLUT_KEY_LEFT])
-            {
-                gCameraYaw -= turnSpeed;
-                changed = true;
-            }
-            if (gSpecialDown[GLUT_KEY_RIGHT])
-            {
-                gCameraYaw += turnSpeed;
-                changed = true;
-            }
-            if (gSpecialDown[GLUT_KEY_UP])
-            {
-                gCameraPitch += turnSpeed;
-                changed = true;
-            }
-            if (gSpecialDown[GLUT_KEY_DOWN])
-            {
-                gCameraPitch -= turnSpeed;
-                changed = true;
-            }
-
-            gCameraPitch = Clamp(gCameraPitch, -85.0f, 85.0f);
         }
 
         if (changed)
@@ -333,6 +349,7 @@ namespace
         glClearColor(0.08f, 0.09f, 0.12f, 1.0f);
         glEnable(GL_DEPTH_TEST);
         glutIgnoreKeyRepeat(1);
+        glutSetCursor(GLUT_CURSOR_LEFT_ARROW);
     }
 } // namespace
 
@@ -351,8 +368,8 @@ int main(int argc, char **argv)
     glutReshapeFunc(Reshape);
     glutKeyboardFunc(KeyboardDown);
     glutKeyboardUpFunc(KeyboardUp);
-    glutSpecialFunc(SpecialDown);
-    glutSpecialUpFunc(SpecialUp);
+    glutMouseFunc(MouseButton);
+    glutMotionFunc(MouseLook);
     glutIdleFunc(Idle);
 
     glutMainLoop();
