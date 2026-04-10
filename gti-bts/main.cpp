@@ -59,6 +59,7 @@ namespace
         bool isDragging = false;
         bool smoothShading = true;
         bool directionalLightEnabled = true;
+        bool depthTestEnabled = true;
         int lastMouseX = 0;
         int lastMouseY = 0;
     };
@@ -74,6 +75,7 @@ namespace
     constexpr float kObjectMoveLimit = 18.0f;
     constexpr float kGridY = 0.01f;
     constexpr float kEditMoveSpeed = 0.18f;
+    constexpr float kViewMoveSpeed = 0.24f;
     constexpr float kPi = 3.14159265358979323846f;
     constexpr float kMouseLookSensitivity = 0.17f;
 
@@ -107,6 +109,18 @@ namespace
     void ApplyShadingMode()
     {
         glShadeModel(gState.smoothShading ? GL_SMOOTH : GL_FLAT);
+    }
+
+    void ApplyDepthTestMode()
+    {
+        if (gState.depthTestEnabled)
+        {
+            glEnable(GL_DEPTH_TEST);
+        }
+        else
+        {
+            glDisable(GL_DEPTH_TEST);
+        }
     }
 
     bool HasValidSelection()
@@ -167,13 +181,14 @@ namespace
         char title[512];
         std::snprintf(title,
                       sizeof(title),
-                      "GTI BTS | Mode:%s | Cam:%s | Sel:%d/%zu | L:%s | Shading:%s | Tab Mode | [/] Select | Space Add | 1/2/3 Preset | L Light | S Shading | Hold Left Drag",
+                      "GTI BTS | Mode:%s | Cam:%s | Sel:%d/%zu | L:%s | Shading:%s | Depth:%s | Tab Mode | [/] Select | Space Add | 1/2/3 Preset | WASD+QE Move | L Light | F Shading | Z Depth | Hold Left Drag",
                       ModeLabel(),
                       PresetLabel(),
                       gSceneObjects.empty() ? 0 : (gState.selectedObjectIndex + 1),
                       gSceneObjects.size(),
                       gState.directionalLightEnabled ? "ON" : "OFF",
-                      gState.smoothShading ? "SMOOTH" : "FLAT");
+                      gState.smoothShading ? "SMOOTH" : "FLAT",
+                      gState.depthTestEnabled ? "ON" : "OFF");
         glutSetWindowTitle(title);
     }
 
@@ -662,13 +677,26 @@ namespace
             glutPostRedisplay();
             return;
         }
-        if (lowered == 's')
+        if (lowered == 'f')
         {
             gState.smoothShading = !gState.smoothShading;
             ApplyShadingMode();
             UpdateWindowTitle();
             glutPostRedisplay();
             return;
+        }
+        if (lowered == 'z')
+        {
+            gState.depthTestEnabled = !gState.depthTestEnabled;
+            ApplyDepthTestMode();
+            UpdateWindowTitle();
+            glutPostRedisplay();
+            return;
+        }
+
+        if (lowered == 'w' || lowered == 'a' || lowered == 's' || lowered == 'd' || lowered == 'q' || lowered == 'e')
+        {
+            gKeyDown[lowered] = true;
         }
     }
 
@@ -741,39 +769,86 @@ namespace
 
     void Idle()
     {
-        if (gState.activeMode != AppMode::EDIT_ORTHO)
-        {
-            return;
-        }
-
         bool changed = false;
         float deltaX = 0.0f;
         float deltaZ = 0.0f;
 
+        if (gState.activeMode == AppMode::EDIT_ORTHO)
+        {
+            if (gKeyDown[static_cast<unsigned char>('w')])
+            {
+                deltaZ -= kEditMoveSpeed;
+                changed = true;
+            }
+            if (gKeyDown[static_cast<unsigned char>('s')])
+            {
+                deltaZ += kEditMoveSpeed;
+                changed = true;
+            }
+            if (gKeyDown[static_cast<unsigned char>('a')])
+            {
+                deltaX -= kEditMoveSpeed;
+                changed = true;
+            }
+            if (gKeyDown[static_cast<unsigned char>('d')])
+            {
+                deltaX += kEditMoveSpeed;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                MoveSelectedObject(deltaX, deltaZ);
+                glutPostRedisplay();
+            }
+            return;
+        }
+
+        const float yawRad = ToRadians(gViewYawDeg);
+        const float forwardX = -std::sin(yawRad);
+        const float forwardZ = -std::cos(yawRad);
+        const float rightX = std::cos(yawRad);
+        const float rightZ = -std::sin(yawRad);
+
         if (gKeyDown[static_cast<unsigned char>('w')])
         {
-            deltaZ -= kEditMoveSpeed;
+            gViewTarget.x += forwardX * kViewMoveSpeed;
+            gViewTarget.z += forwardZ * kViewMoveSpeed;
             changed = true;
         }
         if (gKeyDown[static_cast<unsigned char>('s')])
         {
-            deltaZ += kEditMoveSpeed;
+            gViewTarget.x -= forwardX * kViewMoveSpeed;
+            gViewTarget.z -= forwardZ * kViewMoveSpeed;
             changed = true;
         }
         if (gKeyDown[static_cast<unsigned char>('a')])
         {
-            deltaX -= kEditMoveSpeed;
+            gViewTarget.x -= rightX * kViewMoveSpeed;
+            gViewTarget.z -= rightZ * kViewMoveSpeed;
             changed = true;
         }
         if (gKeyDown[static_cast<unsigned char>('d')])
         {
-            deltaX += kEditMoveSpeed;
+            gViewTarget.x += rightX * kViewMoveSpeed;
+            gViewTarget.z += rightZ * kViewMoveSpeed;
+            changed = true;
+        }
+        if (gKeyDown[static_cast<unsigned char>('q')])
+        {
+            gViewTarget.y += kViewMoveSpeed;
+            changed = true;
+        }
+        if (gKeyDown[static_cast<unsigned char>('e')])
+        {
+            gViewTarget.y -= kViewMoveSpeed;
             changed = true;
         }
 
         if (changed)
         {
-            MoveSelectedObject(deltaX, deltaZ);
+            gState.cameraPreset = CameraPreset::FREE;
+            UpdateWindowTitle();
             glutPostRedisplay();
         }
     }
@@ -783,7 +858,7 @@ namespace
         InitializeSceneData();
 
         glClearColor(0.08f, 0.09f, 0.12f, 1.0f);
-        glEnable(GL_DEPTH_TEST);
+        ApplyDepthTestMode();
         glEnable(GL_LIGHTING);
         glEnable(GL_LIGHT0);
         glEnable(GL_LIGHT1);
