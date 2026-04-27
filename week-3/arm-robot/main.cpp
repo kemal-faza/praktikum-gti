@@ -1,3 +1,7 @@
+// Nama: Muhamad Kemal Faza
+// NIM: 24060124120013
+// Tanggal: 27-04-2026
+
 #include <GL/glut.h>
 #include <stdlib.h>
 #include <bits/stdc++.h>
